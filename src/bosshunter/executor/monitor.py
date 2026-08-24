@@ -1588,8 +1588,11 @@ def monitor_and_send_resumes(config: dict) -> dict:
     if stop_event and stop_event.is_set():
         return {"skipped": 0, "replied": 0, "needs_resume": 0, "rejected": 0, "failed": 0}
 
-    # Time window check (09:00-16:00)
-    window_checker = SendWindowChecker(throttle_config.get("send_windows", ["09:00-16:00"]))
+    # Time window check (09:00-16:00), also skip weekend send if configured
+    window_checker = SendWindowChecker(
+        throttle_config.get("send_windows", ["09:00-16:00"]),
+        weekend_no_send=throttle_config.get("weekend_no_send", False),
+    )
     if not window_checker.is_active():
         console.print("[yellow]当前不在工作时间窗口内 (09:00-16:00)[/yellow]")
         return {"skipped": 0, "replied": 0, "needs_resume": 0, "rejected": 0, "failed": 0}

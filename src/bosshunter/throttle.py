@@ -79,8 +79,13 @@ class PageThrottle:
 class SendWindowChecker:
     """Checks if current time falls within configured send windows."""
 
-    def __init__(self, windows: list[str]) -> None:
-        """Parse windows like ["09:00-12:00", "14:00-16:00"]."""
+    def __init__(self, windows: list[str], weekend_no_send: bool = False) -> None:
+        """Parse windows like ["09:00-12:00", "14:00-16:00"].
+
+        weekend_no_send: when True, weekends (Sat=5, Sun=6) are treated as
+        outside send windows — jobs keep their greetings queued for Monday.
+        """
+        self._weekend_no_send = weekend_no_send
         self._windows: list[tuple[int, int, int, int]] = []
         for w in windows:
             parts = w.strip().split("-")
@@ -93,6 +98,8 @@ class SendWindowChecker:
 
     def is_active(self) -> bool:
         """Check if current local time is within any send window."""
+        if self._weekend_no_send and datetime.now().weekday() >= 5:
+            return False  # Weekend mode: don't send, queue for Monday
         if not self._windows:
             return True  # No windows configured = always active
         cur_minutes = self._current_minutes()
@@ -128,6 +135,10 @@ class SendWindowChecker:
         if not self._windows:
             return "无窗口限制"
         cur_minutes = self._current_minutes()
+        # Weekend mode: always point to Monday's first window
+        if self._weekend_no_send and datetime.now().weekday() >= 5:
+            first = sorted(self._windows)[0]
+            return f"周末不投递，周一 {first[0]:02d}:{first[1]:02d} 开始发送"
         # Find next window start
         for start_h, start_m, end_h, end_m in sorted(self._windows):
             start_minutes = start_h * 60 + start_m

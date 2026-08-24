@@ -99,6 +99,7 @@ DEFAULTS: dict[str, Any] = {
         "browse_duration_max": 30,
         "send_windows": ["09:00-16:00"],
         "day_off_probability": 0.05,
+        "weekend_no_send": False,
     },
     "ai": {
         "provider": "anthropic",

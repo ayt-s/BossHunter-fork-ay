@@ -964,7 +964,8 @@ def send_greetings(config: dict, force: bool = False) -> int:
 
     # Anti-ban: send window check (可通过 --force 跳过)
     send_windows = throttle_config.get("send_windows", [])
-    window_checker = SendWindowChecker(send_windows)
+    weekend_no_send = throttle_config.get("weekend_no_send", False)
+    window_checker = SendWindowChecker(send_windows, weekend_no_send=weekend_no_send)
     if not force and not window_checker.is_active():
         info = window_checker.next_window_info()
         console.print("[yellow]⏰ 当前不在发送时间窗口内，暂不发送[/yellow]")

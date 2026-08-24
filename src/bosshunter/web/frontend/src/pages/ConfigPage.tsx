@@ -351,6 +351,10 @@ export default function ConfigPage() {
             <Field label="随机休息概率">
               <Input type="number" value={config.throttle?.day_off_probability || 0.05} onChange={e => updateConfig('throttle.day_off_probability', Number(e.target.value))} step={0.01} min={0} max={1} />
             </Field>
+            <div className="flex items-center justify-between">
+              <label className="text-xs text-foreground">周末不投递</label>
+              <Switch checked={config.throttle?.weekend_no_send ?? false} onChange={v => updateConfig('throttle.weekend_no_send', v)} />
+            </div>
           </div>
         </SectionCard>
 
