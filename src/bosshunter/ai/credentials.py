@@ -545,6 +545,13 @@ def call_openai_compatible_text(
     thinking_rejected = False
     compatibility_error: Exception | None = None
     output_truncated = False
+    # OpenCode Go(zen/go)要求每个 chat/completions 请求携带稳定 opaque 的
+    # x-opencode-session 头做会话亲和路由,否则 deepseek-v4-flash 等模型返回
+    # 400 "Model is unavailable" / "Request is missing x-opencode-session"。
+    # 只对 opencode.ai 域名生效,不影响其他 OpenAI 兼容服务。
+    request_headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    if "opencode.ai" in str(base_url).lower():
+        request_headers["x-opencode-session"] = "bosshunter-session"
     for overrides, token_limit in strategies:
         if thinking_rejected and "thinking" in overrides:
             continue
@@ -559,7 +566,7 @@ def call_openai_compatible_text(
         try:
             response = httpx.post(
                 f"{base_url.rstrip('/')}/chat/completions",
-                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                headers=request_headers,
                 json=payload,
                 timeout=request_timeout,
             )
