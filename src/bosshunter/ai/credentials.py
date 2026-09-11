@@ -574,9 +574,12 @@ def call_openai_compatible_text(
             **overrides,
         }
         try:
+            request_headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+            if "opencode.ai" in str(base_url).lower():
+                request_headers["x-opencode-session"] = "bosshunter-session"
             response = httpx.post(
                 f"{base_url.rstrip('/')}/chat/completions",
-                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                headers=request_headers,
                 json=payload,
                 timeout=request_timeout,
                 trust_env=False,
