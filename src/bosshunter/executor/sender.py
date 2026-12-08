@@ -534,6 +534,45 @@ def _message_delivery_state(target_id: str, greeting: str) -> str:
     return str(result.get("state") or "missing")
 
 
+def _verify_preset_delivery(job: dict, stop_event, attempts: int = 6) -> bool:
+    """确认平台预设招呼语是否已送达（BOSS 对部分岗位只允许发预设招呼语）。
+
+    只认会话列表里同一公司且带「送达」标记的行，避免把确认弹窗的点击当成已发送。
+    """
+    company = " ".join(str(job.get("company") or "").split())
+    if not company:
+        return False
+    target_id = new_tab("https://www.zhipin.com/web/geek/chat", background=True)
+    if not target_id:
+        return False
+    try:
+        wait_for_load(target_id, timeout=10)
+        company_json = json.dumps(company, ensure_ascii=False)
+        expression = f"""
+        (() => {{
+            const normalize = (value) => String(value || '').replace(/\\s+/g, ' ').trim();
+            const expectedCompany = normalize({company_json});
+            const rows = Array.from(document.querySelectorAll('li[role=listitem], .friend-content'));
+            const matched = rows.some((row) => {{
+                const text = normalize(row.innerText || row.textContent);
+                return text.includes(expectedCompany) && text.includes('送达');
+            }});
+            return JSON.stringify({{success: true, matched}});
+        }})()
+        """
+        for attempt in range(max(1, attempts)):
+            if _stop_requested(stop_event):
+                return False
+            result = _parse_js_result(evaluate(target_id, expression, timeout=5))
+            if result.get("success") and result.get("matched"):
+                return True
+            if attempt + 1 < attempts and _sleep_or_stop(1, stop_event):
+                return False
+        return False
+    finally:
+        close_tab(target_id)
+
+
 def _verify_greeting_in_chat_list(
     job: dict,
     greeting: str,
@@ -939,6 +978,22 @@ def _send_greeting_once(job: dict, greeting: str, throttle_config: dict) -> tupl
         }, target_id
 
     existing_state = _message_delivery_state(target_id, greeting)
+    if contact_action == "preset_confirmed" and existing_state != "delivered":
+        # BOSS 对该岗位只允许发送平台预设招呼语：确认弹窗后消息已发出，
+        # 定制招呼语无法注入。按已送达记账，既不重复发送也不漏计配额。
+        if _verify_preset_delivery(job, stop_event):
+            close_tab(target_id)
+            return {
+                "success": True,
+                "verified": True,
+                "preset_greeting": True,
+            }, None
+        return {
+            "success": False,
+            "error": "preset_delivery_unverified",
+            "history_detail": "已确认平台预设招呼语弹窗，但会话列表未查到送达记录",
+            "skip_backoff": True,
+        }, target_id
     if existing_state == "delivered":
         close_tab(target_id)
         return {"success": True, "already_present": True, "verified": True}, None
@@ -1063,6 +1118,16 @@ def send_greetings(config: dict, force: bool = False) -> int:
         db.close()
         return 0
 
+    # 周末不投递（config: throttle.weekend_no_send，可用 --force 跳过）
+    if not force and throttle_config.get("weekend_no_send", False):
+        import datetime as _dt
+
+        if _dt.date.today().weekday() >= 5:
+            console.print("[yellow]今天是周末，按配置不做投递[/yellow]")
+            send_report["stop_reason"] = "weekend"
+            db.close()
+            return 0
+
     # Anti-ban: send window check (可通过 --force 跳过)
     send_windows = throttle_config.get("send_windows", [])
     window_checker = SendWindowChecker(send_windows)
@@ -1075,9 +1140,23 @@ def send_greetings(config: dict, force: bool = False) -> int:
         db.close()
         return 0
 
-    jobs = get_jobs_ready_to_send(db)
+    jobs = get_jobs_ready_to_send(db, int(throttle_config.get("min_send_score", 0) or 0))
     if workbench_job_ids:
         jobs = [job for job in jobs if str(job["id"]) in workbench_job_ids]
+    # 按 search.cities 的先后顺序（城市优先级）排序，同城内再按评分从高到低
+    city_rank = {
+        str(city).strip(): index
+        for index, city in enumerate(
+            (config.get("search", {}) or {}).get("cities") or []
+        )
+        if str(city).strip()
+    }
+    if city_rank:
+        def _city_key(value: object) -> int:
+            name = str(value or "").split("·")[0].strip()
+            return city_rank.get(name, len(city_rank))
+
+        jobs.sort(key=lambda job: (_city_key(job.get("city")), -(job.get("score") or 0)))
     unsupported_jobs = [
         job for job in jobs
         if not platform_supports(str(job.get("source_platform") or "boss"), "deliver")
@@ -1145,6 +1224,12 @@ def send_greetings(config: dict, force: bool = False) -> int:
                 send_report["stop_reason"] = "stopped"
                 break
 
+            # 每发一条前复查时间窗口：到点（如 11:30 / 17:30）立即收工，避免长时间跑穿窗口
+            if not force and not window_checker.is_active():
+                console.print("[yellow]⏰ 已超出发送时间窗口，本轮停止发送[/yellow]")
+                send_report["stop_reason"] = "outside_window"
+                break
+
             greeting = job.get("greeting", "")
             if not greeting:
                 update_job_status(db, job["id"], "error")
@@ -1203,7 +1288,12 @@ def send_greetings(config: dict, force: bool = False) -> int:
                 throttle.mark()
                 update_job_status(db, job["id"], "sent")
                 update_job_last_error(db, job["id"], "")
-                add_history(db, job["id"], "sent", greeting[:50])
+                history_note = (
+                    "平台预设招呼语送达（定制招呼语未能注入）"
+                    if result_data.get("preset_greeting")
+                    else greeting[:50]
+                )
+                add_history(db, job["id"], "sent", history_note)
                 sent_count += 1
                 send_report["sent_count"] = sent_count
                 backoff.record_success()

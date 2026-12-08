@@ -49,6 +49,7 @@ BOSS_FILTER_PARAMS = {
     "scale": "scale",
     "salary": "salary",
     "industry": "industry",
+    "district": "areaBusiness",
 }
 _FILTER_SEPARATOR = re.compile(r"[,，、;；]")
 
@@ -90,7 +91,7 @@ def normalize_boss_search_filters(filters: Any) -> dict[str, list[str]]:
     normalized: dict[str, list[str]] = {}
     for key in BOSS_FILTER_PARAMS:
         values = _filter_values(filters.get(key))
-        if key == "industry":
+        if key in ("industry", "district"):
             values = [value for value in values if re.fullmatch(r"\d{1,12}", value)]
         else:
             values = [value for value in values if value in BOSS_FILTER_OPTIONS[key]]
@@ -103,7 +104,7 @@ def build_boss_filter_query(filters: Any) -> str:
     """Build an encoded query fragment without allowing arbitrary parameters."""
     query: dict[str, str] = {}
     for key, values in normalize_boss_search_filters(filters).items():
-        encoded_values = values if key == "industry" else [BOSS_FILTER_OPTIONS[key][value] for value in values]
+        encoded_values = values if key in ("industry", "district") else [BOSS_FILTER_OPTIONS[key][value] for value in values]
         query[BOSS_FILTER_PARAMS[key]] = ",".join(encoded_values)
     return urlencode(query)
 

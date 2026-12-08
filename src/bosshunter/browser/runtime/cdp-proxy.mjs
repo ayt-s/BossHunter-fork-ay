@@ -59,6 +59,8 @@ function activePortFiles() {
   }
   if (os.platform() === 'win32') {
     return [
+      // BossHunter 专用调试实例优先（独立 profile，登录态稳定，不依赖用户日常 Chrome）
+      path.join(localAppData, 'BossHunterChrome/DevToolsActivePort'),
       path.join(localAppData, 'Google/Chrome/User Data/DevToolsActivePort'),
       path.join(localAppData, 'Chromium/User Data/DevToolsActivePort'),
     ];
@@ -88,6 +90,24 @@ async function getChromeVersion(port) {
 }
 
 async function discoverChromePort() {
+  // 先按配置的端口列表实测（校验 /json/version 的 webSocketDebuggerUrl 是否可用），
+  // 避免被残留的 DevToolsActivePort 文件带到已失效的端口上。
+  for (const port of COMMON_PORTS) {
+    if (await checkPort(port)) {
+      const version = await getChromeVersion(port);
+      if (version?.webSocketDebuggerUrl) {
+        const product = version.Browser || null;
+        const browserName = product?.startsWith('Edg/')
+          ? 'Microsoft Edge'
+          : product?.startsWith('Chrome/')
+            ? 'Google Chrome'
+            : product || '未知浏览器';
+        console.log(`[BossHunter Browser Runtime] Found Chrome debug port: ${port}`);
+        return { port, wsUrl: version.webSocketDebuggerUrl, product, browserName };
+      }
+    }
+  }
+
   for (const filePath of activePortFiles()) {
     try {
       const lines = fs.readFileSync(filePath, 'utf8').trim().split(/\r?\n/).filter(Boolean);
@@ -104,22 +124,6 @@ async function discoverChromePort() {
         return { port, wsPath, product: version?.Browser || null, browserName };
       }
     } catch {}
-  }
-
-  for (const port of COMMON_PORTS) {
-    if (await checkPort(port)) {
-      const version = await getChromeVersion(port);
-      if (version?.webSocketDebuggerUrl) {
-        const product = version.Browser || null;
-        const browserName = product?.startsWith('Edg/')
-          ? 'Microsoft Edge'
-          : product?.startsWith('Chrome/')
-            ? 'Google Chrome'
-            : product || '未知浏览器';
-        console.log(`[BossHunter Browser Runtime] Found Chrome debug port: ${port}`);
-        return { port, wsUrl: version.webSocketDebuggerUrl, product, browserName };
-      }
-    }
   }
   return null;
 }
@@ -149,7 +153,7 @@ async function connect() {
   const wsUrl = getWebSocketUrl(chromePort, chromeWsPath, chromeWsUrl);
   if (!wsUrl) throw new Error('Chrome browser WebSocket URL not found. Check Chrome remote debugging permissions.');
   connectingPromise = new Promise((resolve, reject) => {
-    ws = new WS(wsUrl);
+    ws = new WS(wsUrl, { perMessageDeflate: false, handshakeTimeout: 8000 });
 
     const onOpen = () => {
       cleanup();

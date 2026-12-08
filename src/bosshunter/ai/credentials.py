@@ -3,6 +3,7 @@
 import hashlib
 import os
 import re
+import time
 
 import httpx
 
@@ -89,6 +90,23 @@ def _response_error_detail(response: object | None) -> str:
             for key in ("code", "type", "message")
         ).strip()
     return str(error or "")
+
+
+def _is_transient_ai_error(exc: Exception, response: "httpx.Response | None") -> bool:
+    """网络抖动、限流、网关 5xx 属于可重试错误。"""
+    status = getattr(response, "status_code", None)
+    if status in (408, 409, 425, 429, 500, 502, 503, 504):
+        return True
+    return isinstance(
+        exc,
+        (
+            httpx.TimeoutException,
+            httpx.ConnectError,
+            httpx.ReadError,
+            httpx.RemoteProtocolError,
+            httpx.NetworkError,
+        ),
+    )
 
 
 def normalize_ai_error(exc: Exception, response: object | None = None) -> AIRequestError:
@@ -577,14 +595,24 @@ def call_openai_compatible_text(
             request_headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
             if "opencode.ai" in str(base_url).lower():
                 request_headers["x-opencode-session"] = "bosshunter-session"
-            response = httpx.post(
-                f"{base_url.rstrip('/')}/chat/completions",
-                headers=request_headers,
-                json=payload,
-                timeout=request_timeout,
-                trust_env=False,
-            )
-            response.raise_for_status()
+            for attempt in range(3):
+                response = None
+                try:
+                    response = httpx.post(
+                        f"{base_url.rstrip('/')}/chat/completions",
+                        headers=request_headers,
+                        json=payload,
+                        timeout=request_timeout,
+                        trust_env=False,
+                    )
+                    response.raise_for_status()
+                    break
+                except Exception as exc:
+                    # 网络抖动/限流/5xx 自动重试（1s、3s 退避），避免整批评分或招呼语因一次超时中断
+                    if attempt < 2 and _is_transient_ai_error(exc, response):
+                        time.sleep(1.0 + attempt * 2.0)
+                        continue
+                    raise
         except Exception as exc:
             if _is_thinking_compatibility_error(exc, response):
                 thinking_rejected = True

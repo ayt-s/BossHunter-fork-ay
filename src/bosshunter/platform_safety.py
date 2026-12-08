@@ -40,6 +40,17 @@ class PlatformAccessGuard:
         global_limit = _positive_int(safety_cfg.get("daily_platform_page_limit", 500), 500)
         if count_platform_access_today(self.conn, platform=self.platform) >= global_limit:
             raise PlatformSafetyStop("daily_platform_page_limit")
+        if daily_limit is None:
+            # 阶段级预算：采集不能把当天的页面配额全吃掉，否则发送会被一起堵死
+            stage_limits = safety_cfg.get("stage_page_limits")
+            if isinstance(stage_limits, dict):
+                staged = stage_limits.get(self.stage)
+                if staged is not None:
+                    budget = _positive_int(staged, 0)
+                    if budget:
+                        used = count_platform_access_today(self.conn, platform=self.platform, stage=self.stage)
+                        if used >= budget:
+                            raise PlatformSafetyStop(f"daily_{self.stage}_page_limit")
         if daily_limit is not None:
             stage_count = count_platform_access_today(
                 self.conn,

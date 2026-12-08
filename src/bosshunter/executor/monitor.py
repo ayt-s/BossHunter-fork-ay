@@ -862,12 +862,32 @@ def _generate_auto_reply(messages: list[dict], job: dict, config: dict) -> str |
 2. 语气像真人在手机上打字，不要太正式
 3. 字数控制在30-100字
 4. 不要重复之前已经说过的内容
-5. 如果HR在约面试时间，积极配合
-6. 不要捏造经历或头衔
+5. 不要捏造经历或头衔
+6. **不要编造个人事实**：居住地、通勤距离、到岗时间、薪资数字、家庭情况一律以「我的背景」里写明的为准；背景里没写的（例如具体住哪个区、离公司多远），不要自己编。
+7. 如果 HR 问「是否接受这个工作地点/通勤方便吗」而背景里没有现居地或不在同城：如实说明目前所在城市即可（例如「我目前在合肥」），**不要谎称住在公司附近**。
+8. **禁止替我做任何承诺**：不得出现「可以过去面试」「能到面」「随时到岗」「X 号能入职」「薪资可以谈到 X」这类表述。遇到 HR 约线下到面、问到岗时间或谈薪资，只回一句「这个我想跟您确认一下再回复」或「方便的话先线上聊一轮」，把决定权留给我。
 
 请直接输出回复文本，不要加任何标记。"""
 
     return _call_claude(prompt, config)
+
+
+# 自动回复的承诺红线：命中即不自动发送，转为人工处理
+_COMMITMENT_PATTERNS = (
+    "可以过去", "过去面试", "能过去", "到面", "线下面试", "线下面",
+    "随时到岗", "可以到岗", "能到岗", "入职时间", "可以入职", "能入职",
+    "天到岗", "号到岗", "号可以到", "薪资可以", "期望薪资", "接受这个薪资", "薪资没问题",
+)
+
+
+def _looks_like_commitment(text: str) -> str | None:
+    """命中承诺性表述（线下面试/到岗时间/薪资）时返回命中的关键词。"""
+    if not text:
+        return None
+    for kw in _COMMITMENT_PATTERNS:
+        if kw in text:
+            return kw
+    return None
 
 
 def _send_message_in_chat(target_id: str, message: str) -> bool:
@@ -1723,6 +1743,19 @@ def _handle_conversation(job: dict, config: dict, conversation: dict | None = No
     if stop_requested(config):
         close_tab(target_id)
         return "stopped"
+    blocked = _looks_like_commitment(reply)
+    if blocked:
+        console.print(f"[yellow]    ⚠ 回复命中承诺红线「{blocked}」，不自动发送，转人工[/yellow]")
+        db = get_db()
+        add_history(
+            db,
+            job["id"],
+            "reply_pending",
+            _build_reply_detail(messages, reply, "commitment_guard.v1", conversation=conversation),
+        )
+        db.close()
+        close_tab(target_id)
+        return "reply_pending"
     if _send_message_in_chat(target_id, reply):
         console.print("[green]    ✓ 自动回复已发送[/green]")
         db = get_db()

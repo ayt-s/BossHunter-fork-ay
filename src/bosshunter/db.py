@@ -577,7 +577,7 @@ def get_jobs_pending_confirmation(conn: sqlite3.Connection) -> list[dict]:
     return [dict(row) for row in rows]
 
 
-def get_jobs_ready_to_send(conn: sqlite3.Connection) -> list[dict]:
+def get_jobs_ready_to_send(conn: sqlite3.Connection, min_score: int = 0) -> list[dict]:
     """Get jobs that have generated greetings and are ready to send."""
     rows = conn.execute("""
         SELECT * FROM jobs
@@ -585,8 +585,9 @@ def get_jobs_ready_to_send(conn: sqlite3.Connection) -> list[dict]:
           AND deleted_at IS NULL
           AND greeting IS NOT NULL
           AND TRIM(greeting) != ''
+          AND COALESCE(score, 0) >= ?
         ORDER BY score DESC
-    """).fetchall()
+    """, (int(min_score or 0),)).fetchall()
     return [dict(row) for row in rows]
 
 
