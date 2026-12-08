@@ -2,6 +2,7 @@
 
 import os
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +11,8 @@ import yaml
 
 # BOSS直聘城市编码映射
 CITY_CODES: dict[str, str] = {
+    # BOSS直聘全国搜索（站点城市选择器未展示，但搜索接口支持该编码）
+    "全国": "100010000",
     "北京": "101010100",
     "上海": "101020100",
     "深圳": "101280600",
@@ -73,10 +76,13 @@ DEFAULTS: dict[str, Any] = {
         "education": "",
         "recruitment_type": "",
         "greeting_preference": "",
+        "ai_greeting_enabled": True,
+        "fixed_greeting": "",
         "salary_min": 0,
         "salary_max": 0,
         "salary_ceil_ratio": 1.5,
         "filter_unparsed_salary": True,
+        "hr_active_max_days": 0,
         "allow_internship": False,
         "deal_breakers": [],
         "jd_deal_breakers": [],
@@ -94,7 +100,7 @@ DEFAULTS: dict[str, Any] = {
         "default_order": ["boss"],
         "auto_score_default": False,
         "daily_search_page_limit": 60,
-        "daily_detail_page_limit": 150,
+        "daily_detail_page_limit": 900,
         "max_consecutive_page_failures": 3,
         "risk_pause_min_minutes": 5,
         "risk_pause_max_minutes": 10,
@@ -112,6 +118,7 @@ DEFAULTS: dict[str, Any] = {
                 "max_pages": 3,
                 "sort": "default",
                 "filters": {},
+                "city_yield_policy": {"enabled": True, "warmup_minutes": 10, "window_minutes": 5, "min_new_jobs": 5},
             },
         },
         "zhilian": {
@@ -174,7 +181,7 @@ DEFAULTS: dict[str, Any] = {
         "greeting_review_max_tokens": 4096,
         "greeting_max_attempts": 2,
         "greeting_review_threshold": 7.0,
-        "greeting_max_iterations": 2,
+        "greeting_style_suggestions": False,
     },
     "monitor": {
         "interval": 30,  # 分钟
@@ -194,7 +201,7 @@ DEFAULTS: dict[str, Any] = {
         "history_file": "./data/history.jsonl",
     },
     "safety": {
-        "daily_platform_page_limit": 500,
+        "daily_platform_page_limit": 1100,
         "risk_lock_minutes": 10,
     },
     "browser": {
@@ -232,13 +239,16 @@ def load_config(config_path: Path | None = None) -> dict[str, Any]:
         _deep_merge(cfg, user_cfg)
     _normalize_config_sections(cfg)
     _validate_ai_provider(cfg)
+    validate_config_send_windows(cfg)
     return cfg
 
 
 def save_config(config: dict[str, Any], config_path: Path | None = None) -> None:
     """Persist settings without writing AI credentials to config.yaml."""
+    validate_config_send_windows(config)
     config_path = Path(config_path or "config.yaml")
     public_config = _deep_copy_dict(config)
+    _normalize_internship_salary_filter(public_config)
     ai_cfg = public_config.get("ai")
     credentials: dict[str, Any] = {}
     if isinstance(ai_cfg, dict):
@@ -260,10 +270,21 @@ def save_config(config: dict[str, Any], config_path: Path | None = None) -> None
             pass
 
 
+def validate_config_send_windows(config: dict[str, Any]) -> None:
+    """Reject invalid windows before persisting settings or starting a task."""
+    from bosshunter.throttle import validate_send_windows
+
+    throttle = config.get("throttle", {})
+    if not isinstance(throttle, dict):
+        raise ValueError("throttle 必须是配置对象")  # noqa: TRY004 - configuration validation reports ValueError
+    validate_send_windows(throttle.get("send_windows", DEFAULTS["throttle"]["send_windows"]))
+
+
 def migrate_legacy_credentials(config_path: Path | None = None) -> bool:
     """Move credentials out of an existing config.yaml on the next startup."""
     config_path = Path(config_path or "config.yaml")
     public_config = _load_yaml_mapping(config_path)
+    _normalize_internship_salary_filter(public_config)
     ai_cfg = public_config.get("ai")
     if not isinstance(ai_cfg, dict):
         return False
@@ -321,8 +342,18 @@ def _write_yaml_atomic(path: Path, data: dict[str, Any]) -> None:
             temporary.flush()
             os.fsync(temporary.fileno())
         os.chmod(temporary_path, 0o600)
-        os.replace(temporary_path, path)
-        temporary_path = None
+        # Windows can briefly lock the freshly written temp file (antivirus,
+        # indexer, concurrent reader), which makes os.replace fail with
+        # WinError 5. Retry a few times before surfacing the error.
+        for attempt in range(6):
+            try:
+                os.replace(temporary_path, path)
+                temporary_path = None
+                break
+            except PermissionError:
+                if attempt == 5:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
     finally:
         if temporary_path is not None:
             try:
@@ -331,12 +362,20 @@ def _write_yaml_atomic(path: Path, data: dict[str, Any]) -> None:
                 pass
 
 
+def _normalize_internship_salary_filter(config: dict[str, Any]) -> None:
+    """Daily internship pay must not be rejected as an unparsed monthly salary."""
+    profile = config.get("profile")
+    if isinstance(profile, dict) and profile.get("allow_internship") is True:
+        profile["filter_unparsed_salary"] = False
+
+
 def _normalize_config_sections(config: dict[str, Any]) -> dict[str, Any]:
     """Replace malformed sections and discard retired collection-count settings."""
     for section, defaults in DEFAULTS.items():
         if isinstance(defaults, dict) and not isinstance(config.get(section), dict):
             config[section] = _deep_copy_dict(defaults)
 
+    _normalize_internship_salary_filter(config)
     return remove_retired_collection_settings(config)
 
 
